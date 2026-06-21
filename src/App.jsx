@@ -1,11 +1,15 @@
-import { useState } from 'react';
+import { useState } from "react";
 import { useAuth } from "./context/useAuth";
-import { AnimatedLogo } from "./components"; 
-import { AppRoutes } from "./AppRoutes"; 
+import { AnimatedLogo, GlobalErrorBoundary, SessionExpiredModal } from "./components";
+import { AppRoutes } from "./route/AppRoutes";
+import { useSmsGateway } from "./hooks";
 
 function App() {
-  const { loading } = useAuth();
-  
+  const { loading, currentUser } = useAuth();
+
+  // Initialize Private SMS Gateway (Android only)
+  useSmsGateway(currentUser?.uid);
+
   /**
    * isAnimationComplete State
    * Controls the transition from the interactive splash sequence to the main application.
@@ -26,7 +30,10 @@ function App() {
   }
 
   return (
-    <AppRoutes />
+    <GlobalErrorBoundary>
+      <AppRoutes />
+      <SessionExpiredModal />
+    </GlobalErrorBoundary>
   );
 }
 

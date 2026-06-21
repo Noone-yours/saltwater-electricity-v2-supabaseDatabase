@@ -1,7 +1,8 @@
-import { useState, useEffect } from 'react';
-import { db } from '../firebaseConfig'; 
-import { ref, onValue, query, orderByChild, equalTo } from 'firebase/database';
-import { appError } from '../utils/appError';
+import { useState, useEffect } from "react";
+import { subscribeToDevices } from "../services/device.service";
+import { subscribeToAllTelemetry } from "../services/reading.service";
+import { appError } from "../utils/appError";
+import { logger } from "../utils/logger";
 
 /**
  * Hook: useDevices
@@ -14,53 +15,38 @@ export const useDevices = (onlyAvailable = false) => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
 
+  // 1. Subscribe to Device Information
   useEffect(() => {
-    let isMounted = true;
-    const devicesRef = ref(db, 'device_information');
-    const telemetryRef = ref(db, 'telemetry');
-
-    const finalQuery = onlyAvailable 
-      ? query(devicesRef, orderByChild('availability'), equalTo('available'))
-      : devicesRef;
-
-    // 1. Subscribe to Device Information
-    const unsubDevices = onValue(finalQuery, (snapshot) => {
-      if (!isMounted) return;
-      try {
-        const data = snapshot.val();
-        if (!data) {
-          setDevices([]); 
-        } else {
-          const deviceList = Object.entries(data).map(([id, val]) => ({
-            device_id: id, 
-            ...val
-          }));
-          setDevices(deviceList);
-        }
+    const unsubscribe = subscribeToDevices(
+      onlyAvailable,
+      (deviceList) => {
+        setDevices(deviceList);
         setError(null);
-      } catch (_err) {
-        setError(new appError("Failed to parse device list.", true, "db/parse-failed"));
-      } finally {
+        setLoading(false);
+      },
+      (err) => {
+        setError(new appError(err.message, true, err.code || "db/subscription-failed"));
         setLoading(false);
       }
-    }, (err) => {
-      if (!isMounted) return;
-      setError(new appError(err.message, true, err.code || "db/subscription-failed"));
-      setLoading(false);
-    });
+    );
 
-    // 2. Subscribe to Telemetry
-    const unsubTelemetry = onValue(telemetryRef, (snapshot) => {
-      if (!isMounted) return;
-      setTelemetry(snapshot.val() || {});
-    });
-
-    return () => {
-      isMounted = false;
-      unsubDevices();
-      unsubTelemetry();
-    };
+    return () => unsubscribe && unsubscribe();
   }, [onlyAvailable]);
+
+  // 2. Subscribe to Readings
+  useEffect(() => {
+    const unsubscribe = subscribeToAllTelemetry(
+      devices.map((d) => d.device_id),
+      (normalizedTelemetry) => {
+        setTelemetry(normalizedTelemetry);
+      },
+      (err) => {
+        logger.error("[useDevices] Telemetry Stream Error:", err);
+      }
+    );
+
+    return () => unsubscribe && unsubscribe();
+  }, [devices]);
 
   return { devices, telemetry, loading, error };
 };

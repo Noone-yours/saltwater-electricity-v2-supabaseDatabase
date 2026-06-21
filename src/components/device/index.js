@@ -1,5 +1,3 @@
-export { AdminMonitoringLayout } from './AdminMonitoringLayout';
-export { default as DeviceCard } from './DeviceCard';
-export { DeviceInfoRow } from './DeviceInfoRow';
-export { ManagedDeviceCard } from './ManagedDeviceCard';
-export { UserDeviceLayout } from './UserDeviceLayout';
+export { ManagedDeviceCard } from "./ManagedDeviceCard.jsx";
+export { UserDeviceLayout, ProvisionDeviceCard } from "./UserDeviceLayout.jsx";
+export { default as DeviceDetailsPanel } from "./details-panel/DeviceDetailsPanel.jsx";

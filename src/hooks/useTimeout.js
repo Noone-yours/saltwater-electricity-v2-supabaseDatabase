@@ -1,11 +1,12 @@
 import { useEffect, useRef, useCallback } from "react";
-import { logoutUser } from "../services/auth.service";
+import { useAuth } from "../context/useAuth";
 
 /**
  * PRODUCTION-READY TIMEOUT HOOK
  * Features: Event Throttling, Cross-Tab Sync, and Background Resilience.
  */
 export const useTimeout = (timeoutLimit) => {
+  const { setIsSessionExpired } = useAuth();
   const timeoutRef = useRef(null);
   const lastResetRef = useRef(null);
 
@@ -14,39 +15,38 @@ export const useTimeout = (timeoutLimit) => {
     lastResetRef.current = Date.now();
   }, []);
 
-  // 1. CENTRALIZED LOGOUT LOGIC
-  const handleLogout = useCallback(async () => {
-    try {
-      localStorage.removeItem("last_activity");
-      await logoutUser();
-    } catch (_error) {
-      window.location.href = "/login";
-    }
-  }, []);
+  // 1. TRIGGER EXPIRY STATE
+  const triggerExpiry = useCallback(() => {
+    localStorage.removeItem("last_activity");
+    setIsSessionExpired(true);
+  }, [setIsSessionExpired]);
 
   // 2. MEMOIZED RESET LOGIC WITH THROTTLING
-  const resetTimer = useCallback((e) => {
-    if (!timeoutLimit) return;
+  const resetTimer = useCallback(
+    (e) => {
+      if (!timeoutLimit) return;
 
-    const now = Date.now();
-    if (e?.type === "mousemove") {
-      if (lastResetRef.current && now - lastResetRef.current < 2000) return;
-    }
-    
-    lastResetRef.current = now;
-    localStorage.setItem("last_activity", now.toString());
+      const now = Date.now();
+      if (e?.type === "mousemove") {
+        if (lastResetRef.current && now - lastResetRef.current < 2000) return;
+      }
 
-    if (timeoutRef.current) clearTimeout(timeoutRef.current);
+      lastResetRef.current = now;
+      localStorage.setItem("last_activity", now.toString());
 
-    timeoutRef.current = setTimeout(handleLogout, timeoutLimit);
-  }, [timeoutLimit, handleLogout]);
+      if (timeoutRef.current) clearTimeout(timeoutRef.current);
+
+      timeoutRef.current = setTimeout(triggerExpiry, timeoutLimit);
+    },
+    [timeoutLimit, triggerExpiry]
+  );
 
   // 3. VISIBILITY & EVENT LISTENER MANAGEMENT
   useEffect(() => {
     // Safety exit kung walang limit
     if (!timeoutLimit) {
       if (timeoutRef.current) clearTimeout(timeoutRef.current);
-      return; 
+      return;
     }
 
     // Check inactivity kapag bumalik ang user sa tab (browser throttling fix)
@@ -56,7 +56,7 @@ export const useTimeout = (timeoutLimit) => {
         const timeElapsed = Date.now() - lastActivity;
 
         if (timeElapsed >= timeoutLimit) {
-          handleLogout();
+          triggerExpiry();
         } else {
           // I-recompute ang timer batay sa natitirang oras
           resetTimer();
@@ -65,9 +65,9 @@ export const useTimeout = (timeoutLimit) => {
     };
 
     const events = ["mousemove", "keypress", "scroll", "mousedown", "touchstart"];
-    
+
     // Attach listeners
-    events.forEach(event => window.addEventListener(event, resetTimer));
+    events.forEach((event) => window.addEventListener(event, resetTimer));
     window.addEventListener("visibilitychange", checkInactivityOnFocus);
     window.addEventListener("focus", checkInactivityOnFocus);
 
@@ -76,10 +76,10 @@ export const useTimeout = (timeoutLimit) => {
 
     // CLEANUP: Prevent memory leaks
     return () => {
-      events.forEach(event => window.removeEventListener(event, resetTimer));
+      events.forEach((event) => window.removeEventListener(event, resetTimer));
       window.removeEventListener("visibilitychange", checkInactivityOnFocus);
       window.removeEventListener("focus", checkInactivityOnFocus);
       if (timeoutRef.current) clearTimeout(timeoutRef.current);
     };
-  }, [resetTimer, timeoutLimit, handleLogout]);
+  }, [resetTimer, timeoutLimit, triggerExpiry]);
 };

@@ -1,12 +1,14 @@
-import { useState, useEffect } from 'react';
-import { db } from '../firebaseConfig';
-import { ref, onValue, query, limitToLast, orderByChild } from 'firebase/database';
-import { appError } from '../utils/appError';
+import { useState, useEffect, useRef } from "react";
+import { subscribeToAuditLogs } from "../services/audit.service";
+import { ref, get } from "firebase/database";
+import { db } from "../firebaseConfig";
+import logger from "../utils/logger";
 
 /**
  * Hook: useAuditLogs
- * Subscribes to the system audit logs with a limit to maintain performance.
- * 
+ * Subscribes to system audit logs and hydrates identity data from live nodes.
+ * Effectively resolves stale log data by prioritizing current database state.
+ *
  * @param {number} limit - Maximum number of recent logs to retrieve. Defaults to 100.
  * @returns {Object} - { logs, loading, error }
  */
@@ -15,63 +17,91 @@ export const useAuditLogs = (limit = 100) => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
 
+  // Persistent cache to avoid redundant profile lookups across updates
+  const profileCache = useRef(new Map());
+
   useEffect(() => {
-    let isMounted = true;
-    
-    // 1. Reference and Query Configuration
-    // We order by 'createdAt' and take the last N entries
-    const logsRef = ref(db, 'audit-logs');
-    const logsQuery = query(
-      logsRef, 
-      orderByChild('createdAt'), 
-      limitToLast(limit)
-    );
+    const unsubscribe = subscribeToAuditLogs(
+      limit,
+      async (logList) => {
+        try {
+          // HYDRATION STRATEGY: Ensure every log reflects CURRENT user data
+          const hydratedLogs = await Promise.all(
+            logList.map(async (log) => {
+              // Priority UID: Explicit actorUid, then check targetId as fallback (Target UID for user-centric actions)
+              // Firebase UIDs are exactly 28 characters
+              const isLikelyUid = (id) => id && typeof id === "string" && id.length >= 20;
 
-    // 2. Real-time Subscription
-    const unsubscribe = onValue(logsQuery, (snapshot) => {
-      if (!isMounted) return;
+              const uid = isLikelyUid(log.actorUid)
+                ? log.actorUid
+                : isLikelyUid(log.targetId)
+                  ? log.targetId
+                  : null;
 
-      try {
-        const data = snapshot.val();
-        if (!data) {
-          setLogs([]);
-        } else {
-          // Transform object into an array and inject IDs
-          const logList = Object.entries(data).map(([id, val]) => ({
-            id,
-            ...val
-          }));
+              // Skip hydration if no valid UID or explicitly unauthenticated
+              if (!uid || uid === "unauthenticated") return log;
 
-          // 3. Sorting: Firebase limitToLast returns them in ascending order of the key/index.
-          // We sort them descending to show the latest first as per requirements.
-          logList.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-          
-          setLogs(logList);
+              // Check Cache first (Shared across the hook's lifecycle)
+              if (profileCache.current.has(uid)) {
+                return { ...log, ...profileCache.current.get(uid) };
+              }
+
+              try {
+                // Parallel fetch for profile and role to ensure we have the LATEST "Actual" data
+                const [userSnap, roleSnap] = await Promise.all([
+                  get(ref(db, `users/${uid}`)),
+                  get(ref(db, `roles/${uid}`)),
+                ]);
+
+                const profile = {};
+
+                if (userSnap.exists()) {
+                  const userData = userSnap.val();
+                  profile.firstName = (userData.firstName || "").trim();
+                  profile.lastName = (userData.lastName || "").trim();
+                  profile.adminEmail = userData.email || log.adminEmail;
+                  const fullName = `${profile.firstName} ${profile.lastName}`.trim();
+                  profile.adminName = fullName || userData.email?.split("@")[0] || "User";
+                }
+
+                if (roleSnap.exists()) {
+                  profile.role = roleSnap.val().role || "User";
+                }
+
+                if (Object.keys(profile).length > 0) {
+                  // Requirement: Overwrite log data with live account data to fix 'Stale Data'
+                  profileCache.current.set(uid, profile);
+                  return { ...log, ...profile };
+                }
+              } catch (err) {
+                logger.warn(`[Audit Hydration] Failed for UID: ${uid}`, err);
+              }
+
+              return log;
+            })
+          );
+
+          setLogs(hydratedLogs);
+          setError(null);
+          setLoading(false);
+        } catch (err) {
+          logger.error("[Audit Hook]: Hydration logic failed.", err);
+          setLogs(logList); // Fallback to raw logs
+          setLoading(false);
         }
-        setError(null);
-      } catch (_err) {
-        setError(new appError("Data Stream Error: Failed to process audit records.", true, "audit/parse-error"));
-      } finally {
+      },
+      (err) => {
+        logger.error("[Audit Hook]: Subscription failed.", err);
+        setError(
+          new Error(
+            "The activity records are currently unavailable. We're working to restore the connection."
+          )
+        );
         setLoading(false);
       }
-    }, (err) => {
-      if (!isMounted) return;
-      
-      const wrappedError = new appError(
-        "Security Monitor: Lost connection to the audit trail.",
-        true,
-        err.code || "audit/subscription-failed"
-      );
-      
-      setError(wrappedError);
-      setLoading(false);
-    });
+    );
 
-    // 4. Cleanup
-    return () => {
-      isMounted = false;
-      unsubscribe();
-    };
+    return () => unsubscribe && unsubscribe();
   }, [limit]);
 
   return { logs, loading, error };

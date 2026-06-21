@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+
 import { useAuth } from '../../context/useAuth'; 
 import { useDevices, useAssignments } from '../../hooks'; 
 import { logger } from '../../utils/logger';
@@ -9,7 +9,7 @@ import {
   CardErrorBoundary,
   SystemAuditModal
 } from '../../components';
-import { ROUTES } from '../../constants/routes';
+
 import Toast from '../../components/ui/Toast';
 
 import { LayoutDashboard } from 'lucide-react';
@@ -20,7 +20,7 @@ import { LayoutDashboard } from 'lucide-react';
  * NO management/assignment actions allowed here.
  */
 const RealTimeMonitor = () => {
-  const navigate = useNavigate();
+
   const { user, isAdmin } = useAuth();
   const { devices, telemetry, loading: devicesLoading } = useDevices();
   const { assignments, loading: assignmentsLoading } = useAssignments();
@@ -78,7 +78,7 @@ const RealTimeMonitor = () => {
       <div className="min-h-screen bg-slate-50/50 p-8 relative overflow-hidden">
         <BackgroundDecor />
         <div className="grid grid-cols-1 gap-8 md:grid-cols-2 xl:grid-cols-3 relative z-10">
-          {[...Array(6)].map((_, i) => <DeviceCardSkeleton key={i} />)}
+          {['sk1', 'sk2', 'sk3', 'sk4', 'sk5', 'sk6'].map((key) => <DeviceCardSkeleton key={key} />)}
         </div>
       </div>
     );

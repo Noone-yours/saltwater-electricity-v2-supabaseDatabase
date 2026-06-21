@@ -1,22 +1,26 @@
 import { auth, db, FIREBASE_CONFIG } from "../firebaseConfig";
-import { ref, get, update, serverTimestamp, query, orderByChild, equalTo } from "firebase/database";
+import { ref, get, update, serverTimestamp, onValue, set } from "firebase/database";
 import { initializeApp, deleteApp } from "firebase/app";
-import { 
-  createUserWithEmailAndPassword, 
-  signInWithEmailAndPassword, 
+import {
+  createUserWithEmailAndPassword,
+  signInWithEmailAndPassword,
   signOut,
   onAuthStateChanged,
-  setPersistence, 
-  browserLocalPersistence,
+  setPersistence,
+  browserSessionPersistence,
   getAuth,
   updatePassword,
   EmailAuthProvider,
-  reauthenticateWithCredential
+  reauthenticateWithCredential,
 } from "firebase/auth";
 
+import { ROLES } from "../constants/roles";
 import { appError } from "../utils/appError";
+import { logger } from "../utils/logger";
 import { generateDefaultPassword } from "../utils/passwordGenerator";
-import { sendOnboardingEmail } from "./email.service"
+import { sendOnboardingEmail } from "./email.service";
+import { sanitizeForFirebaseKey } from "../utils/sanitization";
+import { logLoginSuccess, logLoginFailure, logLogout, logActivity } from "./audit.service";
 
 /**
  * ERROR MAPPER: Centralized for all auth actions.
@@ -24,16 +28,23 @@ import { sendOnboardingEmail } from "./email.service"
 export const AUTH_ERROR_MESSAGES = Object.freeze({
   "auth/email-already-in-use": "This email is already registered in the system.",
   "auth/invalid-email": "The email address format is not valid.",
-  "auth/weak-password": "Security Check: Password must be at least 8 characters and include numbers/symbols.",
-  "auth/user-not-found": "Invalid email or password. Please try again.", 
-  "auth/wrong-password": "Invalid email or password. Please try again.", 
-  "auth/invalid-credential": "Invalid email or password. Please try again.", 
+  "auth/weak-password":
+    "Security Check: Password must be at least 8 characters and include numbers/symbols.",
+  "auth/user-not-found": "Invalid email or password. Please try again.",
+  "auth/wrong-password": "Invalid email or password. Please try again.",
+  "auth/invalid-credential": "Invalid email or password. Please try again.",
   "auth/missing-credentials": "Email and password are required.",
-  "auth/requires-recent-login": "Security timeout. Please re-verify your identity again.",
-  "auth/network-request-failed": "Connection Error: Please check the facility's internet stability.",
-  "db/permission-denied": "Security Check: You do not have permission to access this data.",
-  "db/unavailable": "The database is currently offline. Please check your connection.",
-  "default": "An unexpected authentication error occurred."
+  "auth/requires-recent-login": "Security timeout. Please log in again to verify your identity.",
+  "auth/network-request-failed":
+    "Connection Error: The system is having trouble reaching the internet. Please check your link.",
+  "auth/too-many-requests":
+    "Account temporarily locked due to many failed attempts. Please try again in a few minutes.",
+  "auth/user-disabled": "This account has been disabled by a system administrator.",
+  PERMISSION_DENIED: "Security Check: Access denied. You do not have the required permissions.",
+  "db/permission-denied":
+    "Security Check: Access denied. You do not have the required permissions.",
+  unavailable: "The service is currently offline. Please check your connection.",
+  default: "An unexpected error occurred. Please try again.",
 });
 
 export const validateEmail = (email) => {
@@ -48,34 +59,52 @@ export const validateEmail = (email) => {
 
 export const validatePassword = (password) => {
   const code = "auth/weak-password";
-  // 1. LENGTH CHECK (Minimum 8 characters)
-  if (!password || password.length < 8) {
-    throw new appError(AUTH_ERROR_MESSAGES[code] || "Security Check: Password must be at least 8 characters.", true, code);
+  // 1. LENGTH CHECK (Minimum 12 characters)
+  if (!password || password.length < 12) {
+    throw new appError(
+      AUTH_ERROR_MESSAGES[code] || "Security Check: Password must be at least 12 characters.",
+      true,
+      code
+    );
   }
 
   const complexityRegex = /^(?=.*\d)(?=.*[!@#$%^&*(),.?":{}|<>]).*$/;
 
   if (!complexityRegex.test(password)) {
     // Maaari mong gawing mas descriptive ang message sa loob ng AUTH_ERROR_MESSAGES object
-    throw new appError(AUTH_ERROR_MESSAGES[code] || "Security Check: Password must include at least one number and one special character.", true, code);
+    throw new appError(
+      AUTH_ERROR_MESSAGES[code] ||
+        "Security Check: Password must include at least one number and one special character.",
+      true,
+      code
+    );
   }
 };
 
 /**
  * FINALIZED: Updates password for the current user.
  */
-export const changeUserPassword = async (newPassword, { currentPassword = null, isForceReset = false } = {}) => {
+export const changeUserPassword = async (
+  newPassword,
+  { currentPassword = null, isForceReset = false } = {}
+) => {
   const auth = getAuth();
   const user = auth.currentUser;
 
-  if (!user) throw new appError("Session expired. Please log in again.", true, "auth/session-expired");
+  if (!user)
+    throw new appError("Session expired. Please log in again.", true, "auth/session-expired");
 
   validatePassword(newPassword);
 
   try {
     // 🛡️ SECURITY CHECK: Kung hindi force reset, kailangan ng re-authentication
     if (!isForceReset) {
-      if (!currentPassword) throw new appError("Current password is required for profile updates.", true, "auth/missing-current-password");
+      if (!currentPassword)
+        throw new appError(
+          "Current password is required for profile updates.",
+          true,
+          "auth/missing-current-password"
+        );
       const credential = EmailAuthProvider.credential(user.email, currentPassword);
       await reauthenticateWithCredential(user, credential);
     }
@@ -83,79 +112,95 @@ export const changeUserPassword = async (newPassword, { currentPassword = null, 
     // 🔑 Magpalit ng Password
     await updatePassword(user, newPassword);
 
+    logActivity("PASSWORD_RESET", user.email, "User password changed successfully.", {
+      severity: "medium",
+    }).catch(() => {});
+
     // 📊 I-update ang Realtime Database Flags
     const { uid } = user;
     const updates = {};
-    updates[`/accounts/${uid}/requiresPasswordChange`] = false;
-    updates[`/accounts/${uid}/updatedAt`] = serverTimestamp();
+    updates[`accounts/${uid}/requiresPasswordChange`] = false;
+    updates[`accounts/${uid}/updatedAt`] = serverTimestamp();
 
     await update(ref(db), updates);
-
-    sessionStorage.removeItem("is_verified");
 
     return { success: true };
   } catch (error) {
     if (error instanceof appError) throw error;
-    // 🔍 Pro-tip: Mas maganda kung itatapon mo ang native Firebase code para mahuli ng AUTH_ERROR_MESSAGES object mo sa UI.
+
+    // SECURITY: Log technical details internally
+    logger.error("[Auth Service]: Password update failed.", error);
+
     const code = error.code || "default";
-    throw new appError(AUTH_ERROR_MESSAGES[code] || error.message || "Security system encountered an error updating credentials.", true, code);
+    throw new appError(
+      AUTH_ERROR_MESSAGES[code] ||
+        "Security system encountered an error updating credentials. Please try again.",
+      true,
+      code
+    );
   }
 };
 
 /**
- * Registers a new user account.
+ * Decoupled: Sends credentials via email.
+ * Should only be called AFTER successful database provisioning.
  */
+export const sendCredentials = async (userData, password) => {
+  return await sendOnboardingEmail(userData, password);
+};
 
+/**
+ * Registers a new user account (IDENTITY ONLY).
+ * Returns references for DB provisioning and potential rollback.
+ */
 export const registerUserAccount = async (userData) => {
-  const { email, firstName, role } = userData;
+  const { email } = userData;
   let tempApp = null;
 
   try {
     validateEmail(email);
 
     const autoPassword = generateDefaultPassword();
-
     const appName = `TempApp_${Date.now()}_${Math.random().toString(36).substring(7)}`;
 
     tempApp = initializeApp(FIREBASE_CONFIG, appName);
     const tempAuth = getAuth(tempApp);
 
-    // 5. ATOMIC ACCOUNT CREATION
+    // 1. ATOMIC ACCOUNT CREATION (Auth Node only)
     const userCredential = await createUserWithEmailAndPassword(tempAuth, email, autoPassword);
-    const uid = userCredential.user.uid;
 
-    // 6. SECURE CREDENTIAL DELIVERY (EmailJS)
-    let emailSent = false;
-    try {
-      await sendOnboardingEmail({ email, firstName, role }, autoPassword);
-      emailSent = true;
-    } catch (_emailError) {
-      emailSent = false;
-    }
-
-    //Memory Management
-    await deleteApp(tempApp);
-    tempApp = null;
-
-    //MINIMAL DATA RETURN
     return {
-      uid,
+      uid: userCredential.user.uid,
       tempPassword: autoPassword,
-      emailSent
+      tempUser: userCredential.user,
+      tempApp: tempApp,
     };
-
   } catch (error) {
-    // EMERGENCY CLEANUP
     if (tempApp) {
-      try { await deleteApp(tempApp); } catch (_e) { /* silent cleanup fail */ }
+      try {
+        await deleteApp(tempApp);
+      } catch {
+        /* silent cleanup */
+      }
     }
-
     if (error instanceof appError) throw error;
-
-    // ERROR MASKING
     const code = error.code || "default";
-    const message = AUTH_ERROR_MESSAGES[code] || AUTH_ERROR_MESSAGES.default;
-    throw new appError(message, true, code);
+    throw new appError(AUTH_ERROR_MESSAGES[code] || AUTH_ERROR_MESSAGES.default, true, code);
+  }
+};
+
+/**
+ * ROLLBACK UTILITY: Deletes an Auth user if DB provisioning fails.
+ */
+export const deleteAuthUser = async (user) => {
+  if (!user) return;
+  try {
+    const { deleteUser } = await import("firebase/auth");
+    await deleteUser(user);
+    return { success: true };
+  } catch (error) {
+    logger.error("[Auth Service]: Rollback deletion failed.", error);
+    // Don't throw here, we want the original DB error to be the primary one.
   }
 };
 
@@ -167,70 +212,60 @@ export const loginUser = async (email, password) => {
     //SANITIZATION
     const cleanEmail = email?.toLowerCase().trim();
 
-    if (!cleanEmail || !password) { 
+    if (!cleanEmail || !password) {
       const code = "auth/missing-credentials";
-      throw new appError(AUTH_ERROR_MESSAGES[code], true, code); 
+      throw new appError(AUTH_ERROR_MESSAGES[code], true, code);
     }
 
     //PERSISTENCE
-    await setPersistence(auth, browserLocalPersistence);
+    await setPersistence(auth, browserSessionPersistence);
     const userCredential = await signInWithEmailAndPassword(auth, cleanEmail, password);
     const uid = userCredential.user.uid;
 
-    // Reset attempts on successful login
-    await update(ref(db, `login_attempts/${uid}`), { count: 0, lockoutUntil: 0 });
+    // Reset attempts on successful login using consistent tracking ID
+    const trackingId = sanitizeForFirebaseKey(cleanEmail);
+    await update(ref(db, `login-attempts/${trackingId}`), { count: 0, lockoutUntil: 0 });
 
     // Verify system status before allowing the session to continue
     const userData = await getFullUserData(uid, userCredential.user);
 
     if (userData.status === "disabled") {
       await signOut(auth);
-      sessionStorage.removeItem("is_verified");
-      throw new appError("Your account is suspended. Please contact support.", true, "auth/account-suspended");
+      throw new appError(
+        "Your account is suspended. Please contact support.",
+        true,
+        "auth/account-suspended"
+      );
     }
 
-    sessionStorage.setItem("is_verified", "true");
-    return { 
-      user: userCredential.user, 
-      userData: { ...userData, uid }
+    logLoginSuccess(cleanEmail, uid).catch(() => {});
+
+    return {
+      user: userCredential.user,
+      userData: { ...userData, uid },
     };
-
   } catch (error) {
-    // 🛡️ INCREMENT FAILED ATTEMPTS
-    if (error.code === "auth/invalid-credential" || error.code === "auth/wrong-password") {
-       const cleanEmail = email?.toLowerCase().trim();
-       const userId = await getUidByEmail(cleanEmail);
-       if (userId) {
-          const attemptsRef = ref(db, `login_attempts/${userId}`);
-          const snap = await get(attemptsRef);
-          const data = snap.val() || { count: 0 };
-          const newCount = data.count + 1;
-          const lockoutUntil = newCount >= 5 ? Date.now() + 300000 : 0;
-          await update(attemptsRef, { count: newCount, lockoutUntil });
-       }
+    const cleanEmail = email?.toLowerCase().trim();
+    if (cleanEmail) {
+      logLoginFailure(cleanEmail, error.message || "Unknown error").catch(() => {});
     }
-    // console.error("DEBUG: Firebase Auth Error:",
-    //  error.code, error.message);
-    sessionStorage.removeItem("is_verified");
+
     if (error instanceof appError) throw error;
 
-    const errorCode = ["auth/user-not-found", "auth/wrong-password", "auth/invalid-credential"].includes(error.code) 
-      ? "auth/invalid-credential" 
+    const errorCode = [
+      "auth/user-not-found",
+      "auth/wrong-password",
+      "auth/invalid-credential",
+    ].includes(error.code)
+      ? "auth/invalid-credential"
       : error.code || "default";
 
-    throw new appError(AUTH_ERROR_MESSAGES[errorCode] || AUTH_ERROR_MESSAGES.default, true, errorCode);
+    throw new appError(
+      AUTH_ERROR_MESSAGES[errorCode] || AUTH_ERROR_MESSAGES.default,
+      true,
+      errorCode
+    );
   }
-};
-
-/**
- * Helper to get UID by email (for security lookups)
- */
-const getUidByEmail = async (email) => {
-    const usersRef = ref(db, "users");
-    const q = query(usersRef, orderByChild("email"), equalTo(email));
-    const snap = await get(q);
-    if (!snap.exists()) return null;
-    return Object.keys(snap.val())[0];
 };
 
 /**
@@ -238,18 +273,25 @@ const getUidByEmail = async (email) => {
  */
 export const logoutUser = async () => {
   try {
+    const user = auth.currentUser;
+    if (user) {
+      logLogout(user.email, user.uid).catch(() => {});
+    }
 
     //FIREBASE SIGNOUT
     await signOut(auth);
 
-    sessionStorage.removeItem("is_verified");
     sessionStorage.removeItem("pending_uid");
 
     localStorage.removeItem("last_activity");
 
     return { success: true };
-  } catch (_error) {
-    throw new appError("Security Check: Failed to securely terminate the session.", true, "auth/logout-failed");
+  } catch {
+    throw new appError(
+      "Security Check: Failed to securely terminate the session.",
+      true,
+      "auth/logout-failed"
+    );
   }
 };
 
@@ -292,18 +334,22 @@ export const getFullUserData = async (uid, firebaseUser = null, forceRefresh = f
     const snaps = await Promise.all([
       get(ref(db, `users/${uid}`)),
       get(ref(db, `roles/${uid}`)),
-      get(ref(db, `accounts/${uid}`))
+      get(ref(db, `accounts/${uid}`)),
     ]);
 
     const [userSnap, roleSnap, accountSnap] = snaps;
-    const roleData = roleSnap.val() || {}; 
+    const roleData = roleSnap.val() || {};
     const profile = userSnap.val() || {};
     const account = accountSnap.val() || {};
 
     // 3. Determine the authoritative role
     // Prefer Token Claims if available, otherwise fallback to DB (for initial provisioning/sync)
-    const tokenRole = claims?.superAdmin ? "superAdmin" : claims?.admin ? "admin" : claims?.role;
-    const finalRole = tokenRole || roleData.role || "user";
+    const tokenRole = claims?.superAdmin
+      ? ROLES.SUPER_ADMIN
+      : claims?.admin
+        ? ROLES.ADMIN
+        : claims?.role;
+    const finalRole = tokenRole || roleData.role || ROLES.RESIDENT;
 
     return {
       uid,
@@ -313,12 +359,106 @@ export const getFullUserData = async (uid, firebaseUser = null, forceRefresh = f
       requiresPasswordChange: account?.requiresPasswordChange || false,
       isPrivate: roleData?.isPrivate || false,
       updatedAt: roleData?.updatedAt || Date.now(),
-      claims // Include raw claims for secondary checks
+      claims, // Include raw claims for secondary checks
     };
-
   } catch (error) {
     if (error instanceof appError) throw error;
     const errorCode = error.code || "default";
-    throw new appError(AUTH_ERROR_MESSAGES[errorCode] || AUTH_ERROR_MESSAGES.default, true, errorCode);
+    throw new appError(
+      AUTH_ERROR_MESSAGES[errorCode] || AUTH_ERROR_MESSAGES.default,
+      true,
+      errorCode
+    );
+  }
+};
+
+/**
+ * RESETS user password using a verified OTP.
+ * This calls a secure backend function to bypass client-side restrictions.
+ */
+export const resetUserPasswordWithOTP = async (email, newPassword, otp) => {
+  try {
+    const response = await fetch("/api/resetPassword", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email, newPassword, otp }),
+    });
+
+    const result = await response.json();
+
+    if (!response.ok) {
+      throw new appError(
+        result.error || "Failed to reset password. Please try again.",
+        true,
+        result.code || "auth/reset-failed"
+      );
+    }
+
+    logActivity("PASSWORD_RESET", email, `Password reset successfully via OTP.`, {
+      severity: "medium",
+    }).catch(() => {});
+
+    return result;
+  } catch (error) {
+    if (error instanceof appError) throw error;
+    logger.error("Reset Password Error:", error);
+    throw new appError(
+      "The security service is currently unavailable. Please try again later.",
+      true,
+      "auth/reset-service-error"
+    );
+  }
+};
+
+/**
+ * Subscribes to brute force attempt data.
+ */
+export const subscribeToLoginAttempts = (trackingId, callback) => {
+  if (!trackingId) return () => {};
+  const attemptsRef = ref(db, `login-attempts/${trackingId}`);
+  return onValue(attemptsRef, (snapshot) => {
+    callback(snapshot.val());
+  });
+};
+
+/**
+ * Records a failed login attempt and handles lockout logic.
+ */
+export const recordFailedLoginAttempt = async (trackingId) => {
+  if (!trackingId) return;
+  const attemptsRef = ref(db, `login-attempts/${trackingId}`);
+
+  try {
+    const snap = await get(attemptsRef);
+    const data = snap.val() || { count: 0, lockoutUntil: 0 };
+    const now = Date.now();
+
+    const isExpired = data.lockoutUntil > 0 && data.lockoutUntil < now;
+    const baseCount = isExpired ? 0 : data.count;
+    const newCount = baseCount + 1;
+
+    const isLockingOut = newCount >= 5;
+    const newLockoutUntil = isLockingOut ? now + 300000 : 0;
+
+    await update(attemptsRef, {
+      count: newCount,
+      lockoutUntil: newLockoutUntil,
+      lastAttemptAt: now,
+    });
+  } catch (error) {
+    logger.error("[Auth Service] Failed to record attempt:", error);
+  }
+};
+
+/**
+ * Resets login attempts (e.g., after lockout expires).
+ */
+export const resetLoginAttempts = async (trackingId) => {
+  if (!trackingId) return;
+  const attemptsRef = ref(db, `login-attempts/${trackingId}`);
+  try {
+    await set(attemptsRef, null);
+  } catch (err) {
+    logger.warn("[Auth Service] Auto-reset failed:", err.message);
   }
 };

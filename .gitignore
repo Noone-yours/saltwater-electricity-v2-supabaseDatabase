@@ -11,6 +11,9 @@ node_modules
 dist
 dist-ssr
 *.local
+cypress/videos
+cypress/screenshots
+cypress/downloads
 
 # Editor directories and files
 .vscode/*
@@ -23,3 +26,6 @@ dist-ssr
 *.sln
 *.sw?
 .env
+
+.vercel
+.env*.local
