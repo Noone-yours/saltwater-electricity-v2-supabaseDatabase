@@ -1,104 +1,58 @@
-import {
-  ref,
-  update,
-  get,
-  serverTimestamp,
-  onValue,
-  query,
-  orderByChild,
-  equalTo,
-  limitToFirst,
-} from "firebase/database";
-import { auth, db } from "../firebaseConfig";
-import { appError } from "../utils/appError";
-import { logger } from "../utils/logger";
-import { getUserClaims } from "./auth.service";
-import { logActivity } from "./audit.service";
+import { supabaseClient } from './supabase/client';
+import { deviceRepository } from './supabase/deviceRepository';
+import { userRepository } from './supabase/userRepository';
+import { appError } from '../utils/appError';
+import { logger } from '../utils/logger';
+import { logActivity } from './audit.service';
 
 /**
- * INTERNAL GUARD: Verifies Admin clearance via Token Claims
+ * INTERNAL GUARD: Verifies Admin clearance.
+ * Now utilizes the UserRepository for authoritative role checking.
  */
 const verifyAdminClearance = async () => {
-  const currentUser = auth.currentUser;
-  if (!currentUser) throw new appError("Please log in to continue.", true, "auth/unauthorized");
+  const { data: { user } } = await supabaseClient.auth.getUser();
+  if (!user) throw new appError("Please log in to continue.", true, "auth/unauthorized");
 
-  const claims = await getUserClaims(currentUser);
-  if (!claims?.admin && !claims?.superAdmin) {
-    throw new appError(
-      "Access Denied: You do not have permission to perform this administrative task.",
-      true,
-      "auth/insufficient-clearance"
-    );
+  try {
+    const userData = await userRepository.getFullUserData(user.id);
+    if (userData.role !== 'admin' && userData.role !== 'superAdmin') {
+      throw new appError(
+        "Access Denied: You do not have permission to perform this administrative task.",
+        true,
+        "auth/insufficient-clearance"
+      );
+    }
+    return true;
+  } catch (error) {
+    if (error instanceof appError) throw error;
+    throw new appError("Security verification failed.", true, "auth/verification-error");
   }
-  return true;
 };
 
+/**
+ * Assigns a device to a user.
+ */
 export const assignDevice = async (deviceId, userId, newDeviceName) => {
-  // 🛡️ SECONDARY ROLE CHECK: Authoritative Token Verification
   await verifyAdminClearance();
 
-  // 1. SAFETY CHECK: Input Validation & Sanitization
-  const cleanDeviceId = deviceId?.toString().trim();
-  const cleanUserId = userId?.toString().trim();
-  const cleanName = newDeviceName?.toString().trim().substring(0, 32);
-
-  if (!cleanDeviceId || !cleanUserId) {
+  if (!deviceId || !userId) {
     throw new appError("Device ID and User ID are required.", true, "device/invalid-parameters");
   }
 
   try {
-    // 2. AVAILABILITY CHECK: Anti-overwrite Guard
-    const deviceStatusRef = ref(db, `device_information/${cleanDeviceId}/availability`);
-    const statusSnapshot = await get(deviceStatusRef);
+    await deviceRepository.assignDevice(deviceId, userId, newDeviceName);
 
-    if (statusSnapshot.exists() && statusSnapshot.val() !== "available") {
-      throw new appError(
-        "This device is already being used by another resident.",
-        true,
-        "device/already-occupied"
-      );
-    }
-
-    // 3. ATOMIC TRANSACTION DATA
-    const now = serverTimestamp();
-    const updates = {};
-
-    updates[`device_assignments/${cleanDeviceId}`] = {
-      userId: cleanUserId,
-      assignedAt: now,
-      status: "active",
-    };
-
-    updates[`device_information/${cleanDeviceId}/availability`] = "assigned";
-    updates[`device_information/${cleanDeviceId}/assigned_user_id`] = cleanUserId;
-
-    // Fetch user name to store in device_information for quick access
-    const userSnap = await get(ref(db, `users/${cleanUserId}`));
-    if (userSnap.exists()) {
-      const userData = userSnap.val();
-      updates[`device_information/${cleanDeviceId}/assigned_user_name`] =
-        `${userData.firstName || ""} ${userData.lastName || ""}`.trim();
-    }
-
-    if (cleanName) {
-      updates[`device_information/${cleanDeviceId}/device_name`] = cleanName;
-    }
-
-    await update(ref(db), updates);
-
-    // 4. AUDIT LOGGING
     await logActivity(
       "DEVICE_ASSIGNED",
-      cleanDeviceId,
-      `Device assigned to User: ${cleanUserId}${cleanName ? ` with name: ${cleanName}` : ""}`,
+      deviceId,
+      `Device assigned to User: ${userId}${newDeviceName ? ` with name: ${newDeviceName}` : ""}`,
       { severity: "low" }
     );
 
     return { success: true };
   } catch (error) {
     if (error instanceof appError) throw error;
-
-    logInternalError(error);
+    logger.error("[Device Service]: Assignment failed", error);
     throw new appError(
       "The monitoring service is currently offline. Please try again.",
       true,
@@ -110,29 +64,15 @@ export const assignDevice = async (deviceId, userId, newDeviceName) => {
 /**
  * DEPROVISION DEVICE
  * Removes user binding and resets device state to 'available'.
- *
- * @param {string} deviceId - ID of the device to release
  */
 export const deprovisionDevice = async (deviceId) => {
   if (!deviceId) throw new appError("Please provide a device ID.", true, "device/invalid-id");
 
-  // 🛡️ SECONDARY ROLE CHECK: Authoritative Token Verification
   await verifyAdminClearance();
 
   try {
-    const updates = {};
+    await deviceRepository.deprovisionDevice(deviceId);
 
-    // 1. Remove from assignments
-    updates[`device_assignments/${deviceId}`] = null;
-
-    // 2. Reset device info
-    updates[`device_information/${deviceId}/availability`] = "available";
-    updates[`device_information/${deviceId}/assigned_user_id`] = null;
-    updates[`device_information/${deviceId}/assigned_user_name`] = null;
-
-    await update(ref(db), updates);
-
-    // 3. AUDIT LOGGING
     await logActivity(
       "DEVICE_DEPROVISIONED",
       deviceId,
@@ -142,7 +82,8 @@ export const deprovisionDevice = async (deviceId) => {
 
     return { success: true };
   } catch (error) {
-    logInternalError(error);
+    logger.error("[Device Service]: Deprovision failed", error);
+    if (error instanceof appError) throw error;
     throw new appError(
       "Action failed. Please check your system connection.",
       true,
@@ -155,93 +96,74 @@ export const deprovisionDevice = async (deviceId) => {
  * Subscribes to device assignments real-time.
  */
 export const subscribeToAssignments = (callback, onError = null) => {
-  const assignmentsRef = ref(db, "device_assignments");
-  return onValue(
-    assignmentsRef,
-    (snapshot) => {
-      callback(snapshot.val() || {});
-    },
-    onError
-  );
+  const channel = supabaseClient
+    .channel('device_assignments')
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'device_ownership' }, async (_payload) => {
+      try {
+        const devices = await deviceRepository.getDevices();
+        callback(devices || {});
+      } catch (err) {
+        if (onError) onError(err);
+      }
+    })
+    .subscribe();
+
+  return () => {
+    supabaseClient.removeChannel(channel);
+  };
 };
 
 /**
  * Subscribes to device information.
  */
 export const subscribeToDevices = (onlyAvailable, callback, onError = null) => {
-  const devicesRef = ref(db, "device_information");
-  const finalQuery = onlyAvailable
-    ? query(devicesRef, orderByChild("availability"), equalTo("available"))
-    : devicesRef;
-
-  return onValue(
-    finalQuery,
-    (snapshot) => {
-      const data = snapshot.val();
-      if (!data) {
-        callback([]);
-      } else {
-        const deviceList = Object.entries(data).map(([id, val]) => ({
-          device_id: id,
-          ...val,
-        }));
-        callback(deviceList);
+  const channel = supabaseClient
+    .channel('devices_info')
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'devices' }, async (_payload) => {
+      try {
+        const devices = await deviceRepository.getDevices({
+          availability: onlyAvailable ? 'available' : null
+        });
+        callback(devices);
+      } catch (err) {
+        if (onError) onError(err);
       }
-    },
-    onError
-  );
+    })
+    .subscribe();
+
+  deviceRepository.getDevices({ availability: onlyAvailable ? 'available' : null })
+    .then(callback)
+    .catch(err => { if (onError) onError(err); });
+
+  return () => {
+    supabaseClient.removeChannel(channel);
+  };
 };
 
 /**
- * Subscribes to the first device assigned to a user, or the first available for admins.
+ * Subscribes to the first device assigned to a user.
  */
 export const subscribeToUserDevice = (userId, isAdmin, callback, onError = null) => {
-  const devicesRef = ref(db, "device_information");
-  const assignmentsRef = ref(db, "device_assignments");
+  const channel = supabaseClient
+    .channel('user_device_link')
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'device_ownership' }, async (_payload) => {
+      try {
+        const devices = await deviceRepository.getDevices();
+        if (isAdmin) {
+          callback(devices[0]?.device_id || null);
+        } else if (userId) {
+          const myDevice = devices.find(d => d.assigned_user_id === userId);
+          callback(myDevice?.device_id || null);
+        }
+      } catch (err) {
+        if (onError) onError(err);
+      }
+    })
+    .subscribe();
 
-  if (isAdmin) {
-    const q = query(devicesRef, limitToFirst(1));
-    return onValue(
-      q,
-      (snapshot) => {
-        if (snapshot.exists()) {
-          callback(Object.keys(snapshot.val())[0]);
-        } else {
-          callback(null);
-        }
-      },
-      onError
-    );
-  } else if (userId) {
-    const q = query(devicesRef, orderByChild("assigned_user_id"), equalTo(userId));
-    return onValue(
-      q,
-      (snapshot) => {
-        if (snapshot.exists()) {
-          callback(Object.keys(snapshot.val())[0]);
-        } else {
-          // SECONDARY ATTEMPT: Manual scan of device_assignments
-          onValue(
-            assignmentsRef,
-            (assignSnapshot) => {
-              const assignments = assignSnapshot.val();
-              let foundId = null;
-              if (assignments) {
-                const myDevice = Object.entries(assignments).find(
-                  ([_, data]) => data.userId === userId
-                );
-                if (myDevice) foundId = myDevice[0];
-              }
-              callback(foundId);
-            },
-            { onlyOnce: true }
-          );
-        }
-      },
-      onError
-    );
-  }
-  return () => {};
+  return () => {
+    supabaseClient.removeChannel(channel);
+  };
 };
 
 /**
@@ -249,53 +171,40 @@ export const subscribeToUserDevice = (userId, isAdmin, callback, onError = null)
  */
 export const subscribeToAssignmentDetails = (deviceId, callback, onError = null) => {
   if (!deviceId) return () => {};
-  const assignmentRef = ref(db, `device_assignments/${deviceId}`);
 
-  return onValue(
-    assignmentRef,
-    (snapshot) => {
-      const assignmentData = snapshot.val();
-      if (assignmentData?.userId) {
-        const userRef = ref(db, `users/${assignmentData.userId}`);
-        const deviceRef = ref(db, `device_information/${deviceId}`);
+  const channel = supabaseClient
+    .channel('assignment_details')
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'device_ownership' }, async (_payload) => {
+      try {
+        const _device = await deviceRepository.getDevice(deviceId);
+        const ownership = await supabaseClient
+          .from('device_ownership')
+          .select('user_id, assigned_at')
+          .eq('device_id', deviceId)
+          .single();
 
-        // Fetch both user profile and device metadata for fallback name
-        Promise.all([get(userRef), get(deviceRef)])
-          .then(([userSnapshot, deviceSnapshot]) => {
-            const userData = userSnapshot.val();
-            const deviceData = deviceSnapshot.val();
-
-            if (userData) {
-              callback({
-                fullName:
-                  `${userData.firstName || ""} ${userData.lastName || ""}`.trim() || "Unnamed User",
-                address: userData.address || "No Address Provided",
-                assignedAt: assignmentData.assignedAt,
-              });
-            } else {
-              callback({
-                fullName: deviceData?.assigned_user_name || "Resident Profile Missing",
-                address: "Contact Admin",
-                assignedAt: assignmentData.assignedAt,
-              });
-            }
-          })
-          .catch((err) => {
-            logger.error("[Assignment Details]: Hydration failed", err);
-            if (onError) onError(err);
+        if (ownership.data) {
+          const user = await userRepository.getFullUserData(ownership.data.user_id);
+          callback({
+            fullName: `${user.firstName || ""} ${user.lastName || ""}`.trim() || "Unnamed User",
+            address: "Contact Admin",
+            assignedAt: ownership.data.assigned_at,
           });
-      } else {
-        callback({
-          fullName: "Not Assigned",
-          address: "N/A",
-          assignedAt: null,
-        });
+        } else {
+          callback({
+            fullName: "Not Assigned",
+            address: "N/A",
+            assignedAt: null,
+          });
+        }
+      } catch (err) {
+        logger.error("[Assignment Details]: Hydration failed", err);
+        if (onError) onError(err);
       }
-    },
-    onError
-  );
-};
+    })
+    .subscribe();
 
-const logInternalError = (err) => {
-  logger.error("[Internal DB Trace]:", err);
+  return () => {
+    supabaseClient.removeChannel(channel);
+  };
 };
