@@ -1,6 +1,6 @@
-import { supabaseClient } from './client';
-import { appError } from '../utils/appError';
-import { logger } from '../utils/logger';
+import { supabaseClient } from "./client";
+import { appError } from "../utils/appError";
+import { logger } from "../utils/logger";
 
 /**
  * ReadingRepository
@@ -16,9 +16,9 @@ class ReadingRepository {
 
     try {
       const { data, error } = await supabaseClient
-        .from('latest_readings')
-        .select('*')
-        .eq('device_id', deviceId)
+        .from("latest_readings")
+        .select("*")
+        .eq("device_id", deviceId)
         .single();
 
       if (error) throw error;
@@ -26,7 +26,11 @@ class ReadingRepository {
     } catch (error) {
       logger.error(`[ReadingRepository]: Failed to fetch latest reading for ${deviceId}`, error);
       if (error instanceof appError) throw error;
-      throw new appError("System Error: Could not retrieve latest reading.", true, "reading/fetch-failed");
+      throw new appError(
+        "System Error: Could not retrieve latest reading.",
+        true,
+        "reading/fetch-failed"
+      );
     }
   }
 
@@ -39,24 +43,20 @@ class ReadingRepository {
       const timestamp = new Date().toISOString();
 
       // 1. Write to historical logs (The Archive)
-      const { error: logError } = await supabaseClient
-        .from('telemetry_logs')
-        .insert({
-          device_id: deviceId,
-          ...readingData,
-          timestamp: timestamp
-        });
+      const { error: logError } = await supabaseClient.from("telemetry_logs").insert({
+        device_id: deviceId,
+        ...readingData,
+        timestamp: timestamp,
+      });
 
       if (logError) throw logError;
 
       // 2. Update the latest reading (The Dashboard View)
-      const { error: latestError } = await supabaseClient
-        .from('latest_readings')
-        .upsert({
-          device_id: deviceId,
-          ...readingData,
-          timestamp: timestamp
-        });
+      const { error: latestError } = await supabaseClient.from("latest_readings").upsert({
+        device_id: deviceId,
+        ...readingData,
+        timestamp: timestamp,
+      });
 
       if (latestError) throw latestError;
 
@@ -64,7 +64,11 @@ class ReadingRepository {
     } catch (error) {
       logger.error(`[ReadingRepository]: Telemetry write failed for ${deviceId}`, error);
       if (error instanceof appError) throw error;
-      throw new appError("Database error: Could not save telemetry data.", true, "reading/write-failed");
+      throw new appError(
+        "Database error: Could not save telemetry data.",
+        true,
+        "reading/write-failed"
+      );
     }
   }
 
@@ -76,14 +80,14 @@ class ReadingRepository {
 
     try {
       let query = supabaseClient
-        .from('telemetry_logs')
-        .select('*')
-        .eq('device_id', deviceId)
-        .order('timestamp', { ascending: false })
+        .from("telemetry_logs")
+        .select("*")
+        .eq("device_id", deviceId)
+        .order("timestamp", { ascending: false })
         .limit(limit);
 
       if (startDate && endDate) {
-        query = query.gte('timestamp', startDate).lte('timestamp', endDate);
+        query = query.gte("timestamp", startDate).lte("timestamp", endDate);
       }
 
       const { data, error } = await query;
@@ -92,7 +96,11 @@ class ReadingRepository {
     } catch (error) {
       logger.error(`[ReadingRepository]: History fetch failed for ${deviceId}`, error);
       if (error instanceof appError) throw error;
-      throw new appError("System Error: Could not retrieve historical logs.", true, "reading/logs-failed");
+      throw new appError(
+        "System Error: Could not retrieve historical logs.",
+        true,
+        "reading/logs-failed"
+      );
     }
   }
 }

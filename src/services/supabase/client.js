@@ -1,5 +1,5 @@
-import { createClient } from '@supabase/supabase-js';
-import { appError } from '../utils/appError';
+import { createClient } from "@supabase/supabase-js";
+import { appError } from "../utils/appError";
 
 /**
  * SupabaseClient Singleton

@@ -1,6 +1,6 @@
-import { supabaseClient } from './client';
-import { appError } from '../utils/appError';
-import { logger } from '../utils/logger';
+import { supabaseClient } from "./client";
+import { appError } from "../utils/appError";
+import { logger } from "../utils/logger";
 
 /**
  * UserRepository
@@ -18,13 +18,15 @@ class UserRepository {
     try {
       // In SQL, we can fetch from 3 tables in one single query using joins
       const { data, error } = await supabaseClient
-        .from('profiles')
-        .select(`
+        .from("profiles")
+        .select(
+          `
           *,
           account_settings(status, requires_password_change),
           user_roles(role, is_private)
-        `)
-        .eq('id', userId)
+        `
+        )
+        .eq("id", userId)
         .single();
 
       if (error) throw error;
@@ -35,16 +37,20 @@ class UserRepository {
         email: data.email,
         firstName: data.first_name,
         lastName: data.last_name,
-        role: data.user_roles?.role || 'resident',
-        status: data.account_settings?.status || 'active',
+        role: data.user_roles?.role || "resident",
+        status: data.account_settings?.status || "active",
         requiresPasswordChange: data.account_settings?.requires_password_change ?? false,
         isPrivate: data.user_roles?.is_private || false,
-        updatedAt: data.updated_at
+        updatedAt: data.updated_at,
       };
     } catch (error) {
       logger.error(`[UserRepository]: Failed to fetch full user data for ${userId}`, error);
       if (error instanceof appError) throw error;
-      throw new appError("System Error: Could not retrieve the user profile.", true, "db/fetch-failed");
+      throw new appError(
+        "System Error: Could not retrieve the user profile.",
+        true,
+        "db/fetch-failed"
+      );
     }
   }
 
@@ -56,16 +62,20 @@ class UserRepository {
 
     try {
       const { error } = await supabaseClient
-        .from('account_settings')
+        .from("account_settings")
         .update({ status: newStatus })
-        .eq('user_id', userId);
+        .eq("user_id", userId);
 
       if (error) throw error;
       return { success: true };
     } catch (error) {
       logger.error(`[UserRepository]: Failed to update status for ${userId}`, error);
       if (error instanceof appError) throw error;
-      throw new appError("System Error: Could not update account status.", true, "db/update-failed");
+      throw new appError(
+        "System Error: Could not update account status.",
+        true,
+        "db/update-failed"
+      );
     }
   }
 
@@ -91,10 +101,7 @@ class UserRepository {
         zip_code: profileData.zipCode,
       };
 
-      const { error } = await supabaseClient
-        .from('profiles')
-        .update(updateData)
-        .eq('id', userId);
+      const { error } = await supabaseClient.from("profiles").update(updateData).eq("id", userId);
 
       if (error) throw error;
       return { success: true };

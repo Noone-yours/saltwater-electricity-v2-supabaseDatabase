@@ -1,11 +1,11 @@
-import { supabaseClient } from './supabase/client';
-import { readingRepository } from './supabase/readingRepository';
-import { userRepository } from './supabase/userRepository';
-import { appError } from '../utils/appError';
-import { logger } from '../utils/logger';
-import { createNotification, NOTIFICATION_TYPES } from './notification.service';
-import { logActivity } from './audit.service';
-import { SENSOR_CONFIG, METRICS, METRIC_MAP } from '../constants';
+import { supabaseClient } from "./supabase/client";
+import { readingRepository } from "./supabase/readingRepository";
+import { userRepository } from "./supabase/userRepository";
+import { appError } from "../utils/appError";
+import { logger } from "../utils/logger";
+import { createNotification, NOTIFICATION_TYPES } from "./notification.service";
+import { logActivity } from "./audit.service";
+import { SENSOR_CONFIG, METRICS, METRIC_MAP } from "../constants";
 
 /**
  * Reading Service
@@ -17,24 +17,25 @@ import { SENSOR_CONFIG, METRICS, METRIC_MAP } from '../constants';
  * INTERNAL GUARD: Verifies device ownership or admin clearance.
  */
 const verifyDeviceAccess = async (deviceId) => {
-  const { data: { user } } = await supabaseClient.auth.getUser();
+  const {
+    data: { user },
+  } = await supabaseClient.auth.getUser();
   if (!user) throw new appError("Please log in to continue.", true, "auth/unauthorized");
 
   try {
     // 1. Admin/SuperAdmin Bypass
     const userData = await userRepository.getFullUserData(user.id);
-    if (userData.role === 'admin' || userData.role === 'superAdmin') return true;
+    if (userData.role === "admin" || userData.role === "superAdmin") return true;
 
     // 2. Ownership Check: Verify if device is assigned to this user
     const { data: ownership, error: ownershipError } = await supabaseClient
-      .from('device_ownership')
-      .select('user_id')
-      .eq('device_id', deviceId)
+      .from("device_ownership")
+      .select("user_id")
+      .eq("device_id", deviceId)
       .single();
 
     if (ownershipError) throw ownershipError;
     if (ownership?.user_id === user.id) return true;
-
   } catch (error) {
     if (error instanceof appError) throw error;
     logger.warn("[Security]: Database access check failed during verification.", error);
@@ -93,7 +94,8 @@ export const transformReading = (data, id = "Unknown") => {
     isFallback: false,
   };
 
-  const totalMa = transformed.total_ma || (transformed.bulb_ma + transformed.esp_ma + transformed.sensor_ma);
+  const totalMa =
+    transformed.total_ma || transformed.bulb_ma + transformed.esp_ma + transformed.sensor_ma;
   transformed.current = Number((totalMa / 1000).toFixed(2));
 
   Object.keys(PRECISION_CONFIG).forEach((key) => {
@@ -138,17 +140,26 @@ export const subscribeToLatestReading = (deviceId, onSuccess, onError = null) =>
 
       const channel = supabaseClient
         .channel(`latest-reading-${deviceId}`)
-        .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'latest_readings' }, (payload) => {
-          try {
-            const rawData = payload.new;
-            onSuccess(transformReading(rawData));
-          } catch (error) {
-            logger.error("[Reading Service]: Data transformation failed.", error);
-            if (onError) onError(
-              new appError("Data processing error: The system had trouble reading the sensor data.", true, "reading/parse-error")
-            );
+        .on(
+          "postgres_changes",
+          { event: "UPDATE", schema: "public", table: "latest_readings" },
+          (payload) => {
+            try {
+              const rawData = payload.new;
+              onSuccess(transformReading(rawData));
+            } catch (error) {
+              logger.error("[Reading Service]: Data transformation failed.", error);
+              if (onError)
+                onError(
+                  new appError(
+                    "Data processing error: The system had trouble reading the sensor data.",
+                    true,
+                    "reading/parse-error"
+                  )
+                );
+            }
           }
-        })
+        )
         .subscribe();
 
       unsubscribeNode = () => {
@@ -199,29 +210,82 @@ export const updateBulbState = async (deviceId, newState) => {
     const userId = (await supabaseClient.auth.getUser()).data.user?.id || "system";
 
     if (tds >= tdsConfig.critical) {
-      await createNotification(userId, "CRITICAL: Salinity Alert", `Unit ${deviceId} detected critical high TDS levels (${tds} PPM).`, NOTIFICATION_TYPES.CRITICAL);
-      await createNotification("admin", `CRITICAL: Salinity Alert (${deviceId})`, `Unit ${deviceId} detected critical high TDS levels (${tds} PPM).`, NOTIFICATION_TYPES.CRITICAL);
+      await createNotification(
+        userId,
+        "CRITICAL: Salinity Alert",
+        `Unit ${deviceId} detected critical high TDS levels (${tds} PPM).`,
+        NOTIFICATION_TYPES.CRITICAL
+      );
+      await createNotification(
+        "admin",
+        `CRITICAL: Salinity Alert (${deviceId})`,
+        `Unit ${deviceId} detected critical high TDS levels (${tds} PPM).`,
+        NOTIFICATION_TYPES.CRITICAL
+      );
     } else if (tds <= tdsConfig.lowCritical) {
-      await createNotification(userId, "CRITICAL: Low Salinity", `Unit ${deviceId} detected critically low TDS (${tds} PPM).`, NOTIFICATION_TYPES.CRITICAL);
-      await createNotification("admin", `CRITICAL: Low Salinity (${deviceId})`, `Lowe TDS detected on ${deviceId}.`, NOTIFICATION_TYPES.CRITICAL);
+      await createNotification(
+        userId,
+        "CRITICAL: Low Salinity",
+        `Unit ${deviceId} detected critically low TDS (${tds} PPM).`,
+        NOTIFICATION_TYPES.CRITICAL
+      );
+      await createNotification(
+        "admin",
+        `CRITICAL: Low Salinity (${deviceId})`,
+        `Lowe TDS detected on ${deviceId}.`,
+        NOTIFICATION_TYPES.CRITICAL
+      );
     } else if (tds <= tdsConfig.lowWarning) {
-      await createNotification(userId, "WARNING: Electrolyte Weakening", `Unit ${deviceId} detected low TDS (${tds} PPM).`, NOTIFICATION_TYPES.WARNING);
-      await createNotification("admin", `WARNING: Electrolyte Weakening (${deviceId})`, `Low TDS detected on ${deviceId}.`, NOTIFICATION_TYPES.WARNING);
+      await createNotification(
+        userId,
+        "WARNING: Electrolyte Weakening",
+        `Unit ${deviceId} detected low TDS (${tds} PPM).`,
+        NOTIFICATION_TYPES.WARNING
+      );
+      await createNotification(
+        "admin",
+        `WARNING: Electrolyte Weakening (${deviceId})`,
+        `Low TDS detected on ${deviceId}.`,
+        NOTIFICATION_TYPES.WARNING
+      );
     }
 
     if (voltage <= voltConfig.lowCritical) {
-      await createNotification(userId, "CRITICAL: Battery Exhausted", `Unit ${deviceId} voltage is critically low (${voltage}V).`, NOTIFICATION_TYPES.CRITICAL);
-      await createNotification("admin", `CRITICAL: Battery Exhausted (${deviceId})`, `Unit ${deviceId} voltage is critically low (${voltage}V).`, NOTIFICATION_TYPES.CRITICAL);
+      await createNotification(
+        userId,
+        "CRITICAL: Battery Exhausted",
+        `Unit ${deviceId} voltage is critically low (${voltage}V).`,
+        NOTIFICATION_TYPES.CRITICAL
+      );
+      await createNotification(
+        "admin",
+        `CRITICAL: Battery Exhausted (${deviceId})`,
+        `Unit ${deviceId} voltage is critically low (${voltage}V).`,
+        NOTIFICATION_TYPES.CRITICAL
+      );
     } else if (voltage <= voltConfig.lowWarning) {
-      await createNotification(userId, "WARNING: Low Power", `Unit ${deviceId} voltage is low (${voltage}V).`, NOTIFICATION_TYPES.WARNING);
-      await createNotification("admin", `WARNING: Low Power (${deviceId})`, NOTIFICATION_TYPES.WARNING);
+      await createNotification(
+        userId,
+        "WARNING: Low Power",
+        `Unit ${deviceId} voltage is low (${voltage}V).`,
+        NOTIFICATION_TYPES.WARNING
+      );
+      await createNotification(
+        "admin",
+        `WARNING: Low Power (${deviceId})`,
+        NOTIFICATION_TYPES.WARNING
+      );
     }
 
     return { success: true };
   } catch (error) {
     logger.error("[Reading Service]: Hardware command failed.", error);
     if (error instanceof appError) throw error;
-    throw new appError("Device command failed. The sensor node may be offline.", true, "reading/update-failed");
+    throw new appError(
+      "Device command failed. The sensor node may be offline.",
+      true,
+      "reading/update-failed"
+    );
   }
 };
 
@@ -229,7 +293,12 @@ export const updateBulbState = async (deviceId, newState) => {
  * Fetches historical logs for a device.
  */
 export const getHistoricalLogs = async (deviceId, limit = 50, date = null) => {
-  if (!deviceId) throw new appError("Device ID is required to fetch history.", true, "reading/invalid-parameters");
+  if (!deviceId)
+    throw new appError(
+      "Device ID is required to fetch history.",
+      true,
+      "reading/invalid-parameters"
+    );
 
   await verifyDeviceAccess(deviceId);
 
@@ -247,9 +316,13 @@ export const getHistoricalLogs = async (deviceId, limit = 50, date = null) => {
     return logs;
   } catch (error) {
     if (error instanceof appError) throw error;
-    throw new appError("The records service is currently offline. Please try again later.", true, "reading/logs-fetch-failed");
+    throw new appError(
+      "The records service is currently offline. Please try again later.",
+      true,
+      "reading/logs-fetch-failed"
+    );
   }
-}
+};
 
 /**
  * Subscribes to all telemetry for a set of devices.
@@ -265,19 +338,23 @@ export const subscribeToAllTelemetry = (deviceIdList, callback, _onError = null)
   deviceIdList.forEach((id) => {
     const channel = supabaseClient
       .channel(`telemetry-${id}`)
-      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'latest_readings' }, (payload) => {
-        const rawData = payload.new;
-        callback({
-          ...callback.currentData, // This is a a la-carte strategy to merge states
-          [id]: transformReading(rawData)
-        });
-      })
+      .on(
+        "postgres_changes",
+        { event: "UPDATE", schema: "public", table: "latest_readings" },
+        (payload) => {
+          const rawData = payload.new;
+          callback({
+            ...callback.currentData, // This is a a la-carte strategy to merge states
+            [id]: transformReading(rawData),
+          });
+        }
+      )
       .subscribe();
     channels.push(channel);
   });
 
   return () => {
-    channels.forEach(c => supabaseClient.removeChannel(c));
+    channels.forEach((c) => supabaseClient.removeChannel(c));
   };
 };
 

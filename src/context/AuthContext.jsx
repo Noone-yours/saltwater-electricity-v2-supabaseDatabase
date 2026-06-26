@@ -41,7 +41,9 @@ export const AuthProvider = ({ children }) => {
   }, [currentUser, syncUserContext]);
 
   useEffect(() => {
-    const { data: { subscription } } = supabaseClient.auth.onAuthStateChange((event, session) => {
+    const {
+      data: { subscription },
+    } = supabaseClient.auth.onAuthStateChange((event, session) => {
       if (session?.user) {
         setIsSessionExpired(false);
         syncUserContext(session.user);
@@ -65,16 +67,29 @@ export const AuthProvider = ({ children }) => {
 
     listeners.current.role = supabaseClient
       .channel(`user-role-${uid}`)
-      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'user_roles', filter: `user_id=eq.${uid}` }, () => {
-        forceTokenRefresh();
-      })
+      .on(
+        "postgres_changes",
+        { event: "UPDATE", schema: "public", table: "user_roles", filter: `user_id=eq.${uid}` },
+        () => {
+          forceTokenRefresh();
+        }
+      )
       .subscribe();
 
     listeners.current.account = supabaseClient
       .channel(`user-account-${uid}`)
-      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'account_settings', filter: `user_id=eq.${uid}` }, () => {
-        syncUserContext(currentUser);
-      })
+      .on(
+        "postgres_changes",
+        {
+          event: "UPDATE",
+          schema: "public",
+          table: "account_settings",
+          filter: `user_id=eq.${uid}`,
+        },
+        () => {
+          syncUserContext(currentUser);
+        }
+      )
       .subscribe();
 
     return () => {
@@ -109,8 +124,19 @@ export const AuthProvider = ({ children }) => {
       <div className="fixed inset-0 bg-white flex items-center justify-center p-8 text-center font-sans antialiased">
         <div className="max-w-md space-y-4 animate-in fade-in zoom-in-95 duration-500">
           <div className="w-16 h-16 bg-red-50 text-red-600 rounded-2xl flex items-center justify-center mx-auto mb-6">
-            <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2.5} stroke="currentColor" className="w-8 h-8">
-              <path strokeLinecap="round" strokeLinejoin="round" d="M16.5 10.5V6.75a4.5 4.5 0 1 0-9 0v3.75m-.75 11.25h10.5a2.25 2.25 0 0 0 2.25-2.25v-6.75a2.25 2.25 0 0 0-2.25-2.25H6.75a2.25 2.25 0 0 0-2.25 2.25v6.75a2.25 2.25 0 0 0 2.25 2.25Z" />
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              fill="none"
+              viewBox="0 0 24 24"
+              strokeWidth={2.5}
+              stroke="currentColor"
+              className="w-8 h-8"
+            >
+              <path
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                d="M16.5 10.5V6.75a4.5 4.5 0 1 0-9 0v3.75m-.75 11.25h10.5a2.25 2.25 0 0 0 2.25-2.25v-6.75a2.25 2.25 0 0 0-2.25-2.25H6.75a2.25 2.25 0 0 0-2.25 2.25v6.75a2.25 2.25 0 0 0 2.25 2.25Z"
+              />
             </svg>
           </div>
           <h1 className="text-3xl font-black text-slate-900 tracking-tighter uppercase">

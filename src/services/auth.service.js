@@ -1,25 +1,26 @@
-import { supabaseClient } from './supabase/client';
-import { userRepository } from './supabase/userRepository';
-import { appError } from '../utils/appError';
-import { logger } from '../utils/logger';
-import { generateDefaultPassword } from '../utils/passwordGenerator';
-import { logLoginSuccess, logLoginFailure, logLogout, logActivity } from './audit.service';
+import { supabaseClient } from "./supabase/client";
+import { userRepository } from "./supabase/userRepository";
+import { appError } from "../utils/appError";
+import { logger } from "../utils/logger";
+import { generateDefaultPassword } from "../utils/passwordGenerator";
+import { logLoginSuccess, logLoginFailure, logLogout, logActivity } from "./audit.service";
 
 /**
  * ERROR MAPPER: Centralized for all auth actions.
  * Updated to handle Supabase/Postgres error codes.
  */
 export const AUTH_ERROR_MESSAGES = Object.freeze({
-  "invalid_credentials": "Invalid email or password. Please try again.",
-  "user_not_found": "Invalid email or password. Please try again.",
-  "email_already_in_use": "This email is already registered in the system.",
-  "weak_password": "Security Check: Password must be at least 12 characters and include numbers/symbols.",
-  "invalid_email": "The email address format is not valid.",
-  "session_expired": "Session expired. Please log in again.",
-  "network_error": "Connection Error: The system is having trouble reaching the internet.",
-  "account_suspended": "Your account has been suspended. Please contact support.",
-  "permission_denied": "Security Check: Access denied. You do not have the required permissions.",
-  "default": "An unexpected error occurred. Please try again.",
+  invalid_credentials: "Invalid email or password. Please try again.",
+  user_not_found: "Invalid email or password. Please try again.",
+  email_already_in_use: "This email is already registered in the system.",
+  weak_password:
+    "Security Check: Password must be at least 12 characters and include numbers/symbols.",
+  invalid_email: "The email address format is not valid.",
+  session_expired: "Session expired. Please log in again.",
+  network_error: "Connection Error: The system is having trouble reaching the internet.",
+  account_suspended: "Your account has been suspended. Please contact support.",
+  permission_denied: "Security Check: Access denied. You do not have the required permissions.",
+  default: "An unexpected error occurred. Please try again.",
 });
 
 export const validateEmail = (email) => {
@@ -42,8 +43,13 @@ export const validatePassword = (password) => {
 /**
  * Updates password for the current user.
  */
-export const changeUserPassword = async (newPassword, { _currentPassword = null, _isForceReset = false } = {}) => {
-  const { data: { user } } = await supabaseClient.auth.getUser();
+export const changeUserPassword = async (
+  newPassword,
+  { _currentPassword = null, _isForceReset = false } = {}
+) => {
+  const {
+    data: { user },
+  } = await supabaseClient.auth.getUser();
   if (!user) throw new appError(AUTH_ERROR_MESSAGES.session_expired, true, "auth/session-expired");
 
   validatePassword(newPassword);
@@ -52,12 +58,14 @@ export const changeUserPassword = async (newPassword, { _currentPassword = null,
     const { error } = await supabaseClient.auth.updateUser({ password: newPassword });
     if (error) throw error;
 
-    await logActivity("PASSWORD_RESET", user.email, "User password changed successfully.", { severity: "medium" });
+    await logActivity("PASSWORD_RESET", user.email, "User password changed successfully.", {
+      severity: "medium",
+    });
 
     await supabaseClient
-      .from('account_settings')
+      .from("account_settings")
       .update({ requires_password_change: false, updated_at: new Date().toISOString() })
-      .eq('user_id', user.id);
+      .eq("user_id", user.id);
 
     return { success: true };
   } catch (error) {
@@ -110,7 +118,9 @@ export const loginUser = async (email, password) => {
     });
 
     if (error) {
-      const code = error.message.includes("Invalid login credentials") ? "invalid_credentials" : "default";
+      const code = error.message.includes("Invalid login credentials")
+        ? "invalid_credentials"
+        : "default";
       throw new appError(AUTH_ERROR_MESSAGES[code], true, code);
     }
 
@@ -142,7 +152,9 @@ export const loginUser = async (email, password) => {
 
 export const logoutUser = async () => {
   try {
-    const { data: { user } } = await supabaseClient.auth.getUser();
+    const {
+      data: { user },
+    } = await supabaseClient.auth.getUser();
     if (user) {
       logLogout(user.email, user.id).catch(() => {});
     }
@@ -153,20 +165,24 @@ export const logoutUser = async () => {
 
     return { success: true };
   } catch {
-    throw new appError("Security Check: Failed to securely terminate the session.", true, "auth/logout-failed");
+    throw new appError(
+      "Security Check: Failed to securely terminate the session.",
+      true,
+      "auth/logout-failed"
+    );
   }
 };
 
 export const subscribeToAuthChanges = (callback) => {
   return supabaseClient.auth.onAuthStateChange((event, session) => {
-    if (event === 'SIGNED_IN') {
+    if (event === "SIGNED_IN") {
       callback(session?.user);
-    } else if (event === 'SIGNED_OUT') {
+    } else if (event === "SIGNED_OUT") {
       callback(null);
     }
   });
 };
 
 export const getFullUserData = async (uid, _firebaseUser = null, _forceRefresh = false) => {
-    return await userRepository.getFullUserData(uid);
+  return await userRepository.getFullUserData(uid);
 };
